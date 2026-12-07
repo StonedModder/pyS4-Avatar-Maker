@@ -1,10 +1,9 @@
 import zipfile
 from pathlib import Path
 from typing import List
-from PIL import Image
-import imageio
-import os
 import logging
+
+from .dxt1_encoder import convert_to_dds_bc1
 
 logger = logging.getLogger("pys4_avatar_maker.utils")
 
@@ -19,11 +18,17 @@ def zip_files(file_paths: List[Path], zip_path: Path):
         raise RuntimeError(f"Error zipping files: {e}") from e
 
 def convert_to_dds(image_path: Path, dds_path: Path, size: int):
+    """Writes a DXT1-compressed, legacy-header DDS matching the format
+    real PS4 .xavatar files use (verified byte-for-byte against a file
+    pulled from a jailbroken console's /data/AVATARS/ folder).
+
+    The previous implementation wrote an uncompressed ARGB8888 DDS via
+    imageio with no FourCC at all — a completely different, almost
+    certainly incompatible format. See dxt1_encoder.py for details.
+    """
     try:
-        img = Image.open(image_path).convert('RGBA').resize((size, size))
-        img.save(dds_path.with_suffix('.png'))  # Save PNG for preview/debug
-        imageio.imwrite(str(dds_path), img, format='DDS')
-        logger.info(f"Converted {image_path} to DDS {dds_path} at size {size}x{size}")
+        convert_to_dds_bc1(image_path, dds_path, size)
+        logger.info(f"Converted {image_path} to DXT1 DDS {dds_path} at size {size}x{size}")
     except Exception as e:
         logger.error(f"Failed to convert {image_path} to DDS {dds_path}: {e}", exc_info=True)
         raise RuntimeError(f"Error converting to DDS: {e}") from e 

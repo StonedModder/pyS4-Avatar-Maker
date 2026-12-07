@@ -71,18 +71,29 @@ def upload_via_ftp(ftp_cfg: FTPConfig, file_path: Path):
         raise
 
 def process_batch_avatars(image_paths: List[Path], user_type: UserType, output_dir: Path, ftp_cfg: FTPConfig = None) -> BatchResult:
+    import tempfile
+
     output_files = []
     ftp_transferred = 0
+    # FTP-only mode (output_dir is just a dummy caller-side placeholder in that
+    # case): build each .xavatar in a throwaway temp dir and remove it again
+    # after upload, instead of permanently dropping it next to the source
+    # images.
+    ftp_only = ftp_cfg is not None and output_dir is None
     for img_path in image_paths:
-        out_file = output_dir / (img_path.stem + '.xavatar')
-        tmp_dir = output_dir / (img_path.stem + '_tmp')
+        work_dir = Path(tempfile.mkdtemp()) if ftp_only else output_dir
+        out_file = work_dir / (img_path.stem + '.xavatar')
+        tmp_dir = work_dir / (img_path.stem + '_tmp')
         pkg = AvatarPackage(image_path=img_path, user_type=user_type, output_path=out_file)
         package_avatar(pkg, tmp_dir)
-        output_files.append(out_file)
         if ftp_cfg:
             try:
                 upload_via_ftp(ftp_cfg, out_file)
                 ftp_transferred += 1
             except Exception:
                 pass
+        if ftp_only:
+            shutil.rmtree(work_dir, ignore_errors=True)
+        else:
+            output_files.append(out_file)
     return BatchResult(total=len(image_paths), ftp_transferred=ftp_transferred, output_files=output_files) 

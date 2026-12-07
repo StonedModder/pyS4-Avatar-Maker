@@ -7,7 +7,7 @@ from PyQt6.QtGui import QPixmap, QDesktopServices, QPainter
 from PyQt6.QtCore import Qt, QUrl, QSettings
 from .models import UserType, FTPConfig
 from .controllers import create_avatar_package
-from .services import process_batch_avatars
+from .services import process_batch_avatars, upload_via_ftp
 import tempfile
 import os
 from ftplib import FTP, error_perm
@@ -180,6 +180,9 @@ class AvatarMakerUI(QWidget):
         for w in [self.ftp_host, self.ftp_port, self.ftp_user, self.ftp_pass]:
             ftp_layout.addWidget(w)
         ftp_layout.addLayout(ftp_dir_hbox)
+        btn_ps4_defaults = QPushButton("Use PS4 Avatar Changer defaults (port 2121, /data/AVATARS/)")
+        btn_ps4_defaults.clicked.connect(self.use_ps4_avatar_changer_defaults)
+        ftp_layout.addWidget(btn_ps4_defaults)
         ftp_group.setLayout(ftp_layout)
         layout.addWidget(ftp_group)
         # Batch group
@@ -250,6 +253,9 @@ class AvatarMakerUI(QWidget):
         if not self.image_path:
             QMessageBox.warning(self, "No Image", "Please select an avatar image first.")
             return
+        if self.ftp_enable.isChecked():
+            self.export_avatar_via_ftp()
+            return
         file, _ = QFileDialog.getSaveFileName(self, "Save Avatar Package", "My Avatar.xavatar", "Avatar (*.xavatar)")
         if file:
             tmp_dir = Path(tempfile.mkdtemp())
@@ -263,6 +269,42 @@ class AvatarMakerUI(QWidget):
                     for f in tmp_dir.iterdir():
                         f.unlink(missing_ok=True)
                     tmp_dir.rmdir()
+
+    def export_avatar_via_ftp(self):
+        if not self.ftp_host.text():
+            QMessageBox.warning(self, "FTP Host Required", "Please enter the FTP host first.")
+            return
+        try:
+            port = int(self.ftp_port.text()) if self.ftp_port.text() else 2121
+        except ValueError:
+            port = 2121
+        ftp_cfg = FTPConfig(
+            host=self.ftp_host.text(),
+            port=port,
+            username=self.ftp_user.text() or None,
+            password=self.ftp_pass.text() or None,
+            upload_dir=self.ftp_dir.text() or "/"
+        )
+        work_dir = Path(tempfile.mkdtemp())
+        out_file = work_dir / (self.image_path.stem + '.xavatar')
+        tmp_dir = work_dir / 'build'
+        try:
+            create_avatar_package(self.image_path, self.user_type, out_file, tmp_dir)
+            upload_via_ftp(ftp_cfg, out_file)
+            QMessageBox.information(self, "Success", f"Avatar uploaded to {ftp_cfg.host}:{ftp_cfg.port}{ftp_cfg.upload_dir}")
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Failed to upload avatar via FTP: {e}")
+        finally:
+            import shutil as _shutil
+            _shutil.rmtree(work_dir, ignore_errors=True)
+
+    def use_ps4_avatar_changer_defaults(self):
+        # Convenience preset: GoldHEN's FTP server listens on 2121, and the
+        # Avatar Changer homebrew app reads straight from /data/AVATARS/ on
+        # the PS4's internal storage, no install/PKG step required.
+        self.ftp_port.setText("2121")
+        self.ftp_dir.setText("/data/AVATARS/")
+        self.on_config_edited()
 
     def select_batch_input_dir(self):
         dir_ = QFileDialog.getExistingDirectory(self, "Select Input Folder")
@@ -310,7 +352,10 @@ class AvatarMakerUI(QWidget):
                 password=self.ftp_pass.text() or None,
                 upload_dir=self.ftp_dir.text() or "/"
             )
-        output_dir = self.batch_output_dir if not self.batch_use_ftp.isChecked() else input_dir  # dummy, not used if FTP only
+        output_dir = None if self.batch_use_ftp.isChecked() else self.batch_output_dir
+        if output_dir is None and ftp_cfg is None:
+            QMessageBox.warning(self, "Missing Output", "Please select an output folder, or enable FTP as output.")
+            return
         result = process_batch_avatars(images, self.user_type, output_dir, ftp_cfg)
         msg = f"Batch complete!\nTotal avatars: {result.total}\nTransferred via FTP: {result.ftp_transferred}"
         QMessageBox.information(self, "Batch Result", msg)
